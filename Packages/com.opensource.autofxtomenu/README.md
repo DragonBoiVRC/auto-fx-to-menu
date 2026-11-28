@@ -52,6 +52,8 @@ produce no icon.
 
 The window shows the memory the new parameters cost (Bool 1 bit, Int and Float 8 bits). VRChat's
 limit is 256 bits per avatar, and the tool does not enforce it.
+If you use a parameter compressor (such as VRCFury's Parameter Compressor), treat the count as an estimate,
+since it packs synced parameters at upload time.
 
 ## Status
 
