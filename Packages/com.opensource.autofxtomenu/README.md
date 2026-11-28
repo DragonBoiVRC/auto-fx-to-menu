@@ -10,7 +10,12 @@ Plain VRChat Avatars SDK. No Modular Avatar or VRCFury needed.
 
 1. **Tools > Auto FX To Menu**.
 2. Drag in your **FX controller**, your **Main Menu** asset and your **Parameters** asset.
-3. **Scan FX Layer**. Every float named `Category/Item` is listed. Fix the category or type if the scan guessed wrong, or untick what you don't want.
+3. *(Optional)* Build the blend trees from your animation clips: set **Toggles Folder** to a folder of
+   `<Category>/<Item>On.anim` + `<Item>Off.anim` pairs (what MACS makes) and click **Sync Toggle Clips To FX**.
+   It needs a Direct blend tree named `Main` (driven by `Always 1`) on your FX layer. Each item gets a
+   `Category/Item` float and a 1D tree under `Main > <Category>`; flat parameters are renamed.
+   Nothing is deleted, so it is safe to re-run. Back up the FX controller first. It scans afterwards.
+   Otherwise, **Scan FX Layer**. Every float named `Category/Item` is listed. Fix the category or type if the scan guessed wrong, or untick what you don't want.
 4. **Generate Menus + Parameters**.
 
 Menus are written to a `Generated/` folder next to your Main Menu asset. Each category becomes a

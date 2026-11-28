@@ -29,6 +29,7 @@ public class AutoFXToMenu : EditorWindow
     }
 
     AnimatorController fx;
+    DefaultAsset togglesFolder; // <Category>/<Item>On.anim + <Item>Off.anim, as MACS makes them
     bool makeIcons;
     GameObject avatar; // needed when makeIcons is on
     GameObject iconRoot; // throwaway clone of avatar the icons are shot from
@@ -49,6 +50,10 @@ public class AutoFXToMenu : EditorWindow
         makeIcons = EditorGUILayout.Toggle(new GUIContent("Generate icons", "Photograph an icon for each Bool toggle from its animation clip."), makeIcons);
         if (makeIcons)
             avatar = (GameObject)EditorGUILayout.ObjectField("Avatar (scene object)", avatar, typeof(GameObject), true);
+
+        togglesFolder = (DefaultAsset)EditorGUILayout.ObjectField(new GUIContent("Toggles Folder", "Root folder of <Category>/<Item>On.anim + Off.anim pairs."), togglesFolder, typeof(DefaultAsset), false);
+        using (new EditorGUI.DisabledScope(fx == null || togglesFolder == null))
+            if (GUILayout.Button("Sync Toggle Clips To FX (then scan)")) Sync();
 
         using (new EditorGUI.DisabledScope(fx == null))
             if (GUILayout.Button("Scan FX Layer")) Scan();
@@ -78,6 +83,114 @@ public class AutoFXToMenu : EditorWindow
 
         using (new EditorGUI.DisabledScope(mainMenu == null || vrcParams == null))
             if (GUILayout.Button("Generate Menus + Parameters")) Generate();
+    }
+
+    // Makes the "Main" Direct blend tree match the clip folders: every On/Off pair gets a
+    // "Category/Item" float parameter and a 1D tree (Off 0, On 1) under Main > <Category>. Flat parameters
+    // from before are renamed to Category/Item. Never deletes; safe to re-run.
+    void Sync()
+    {
+        string root = AssetDatabase.GetAssetPath(togglesFolder);
+        var items = new List<(string param, AnimationClip on, AnimationClip off)>();
+        foreach (var guid in AssetDatabase.FindAssets("t:AnimationClip", new[] { root }))
+        {
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!path.EndsWith("On.anim")) continue;
+            var off = AssetDatabase.LoadAssetAtPath<AnimationClip>(path.Substring(0, path.Length - "On.anim".Length) + "Off.anim");
+            if (off == null) { Debug.LogWarning($"[AutoFXToMenu] {path}: no matching Off clip, skipped."); continue; }
+            string name = Path.GetFileNameWithoutExtension(path);
+            // Trim: MACS keeps a trailing space from the object name ("Dream Sleeves On")
+            items.Add((Path.GetFileName(Path.GetDirectoryName(path)) + "/" + name.Substring(0, name.Length - 2).Trim(), AssetDatabase.LoadAssetAtPath<AnimationClip>(path), off));
+        }
+
+        BlendTree main = null;
+        foreach (var layer in fx.layers)
+            foreach (var s in layer.stateMachine.states)
+                if (s.state.motion is BlendTree bt && bt.blendType == BlendTreeType.Direct && bt.name == "Main") main = bt;
+        if (main == null) { EditorUtility.DisplayDialog("No Main tree", "Couldn't find a Direct blend tree named 'Main' on a top-level state of the FX controller.", "OK"); return; }
+
+        // flat "Item" -> "Category/Item", only when the item name is unambiguous across categories
+        var renames = new Dictionary<string, string>();
+        var ps = fx.parameters;
+        foreach (var p in ps.Where(p => !p.name.Contains("/")))
+        {
+            var m = items.Where(i => i.param.Substring(i.param.IndexOf('/') + 1) == p.name.Trim()).ToList();
+            if (m.Count == 1 && !ps.Any(q => q.name == m[0].param)) { renames[p.name] = m[0].param; p.name = m[0].param; }
+        }
+        fx.parameters = ps;
+        foreach (var (_, t) in Descend(main).ToList())
+            if (t.blendParameter != null && renames.TryGetValue(t.blendParameter, out var to))
+            { t.name = to; t.blendParameter = to; EditorUtility.SetDirty(t); }
+
+        void EnsureParam(string name, float def)
+        {
+            if (!fx.parameters.Any(p => p.name == name))
+                fx.AddParameter(new AnimatorControllerParameter { name = name, type = AnimatorControllerParameterType.Float, defaultFloat = def });
+        }
+        EnsureParam("Blend", 0);
+        EnsureParam("Always 1", 1);
+
+        int added = 0, moved = 0;
+        foreach (var i in items)
+        {
+            EnsureParam(i.param, 0);
+            string cat = i.param.Substring(0, i.param.IndexOf('/'));
+
+            // Main > <Category> (Direct) > item trees
+            var catTree = Descend(main).Where(x => x.parent == main && x.tree.blendType == BlendTreeType.Direct && x.tree.name == cat).Select(x => x.tree).FirstOrDefault();
+            if (catTree == null)
+            {
+                catTree = new BlendTree { name = cat, blendType = BlendTreeType.Direct, hideFlags = HideFlags.HideInHierarchy };
+                AssetDatabase.AddObjectToAsset(catTree, fx);
+                AddDirect(main, catTree);
+            }
+
+            var (parent, tree) = Descend(main).FirstOrDefault(x => x.tree.blendType == BlendTreeType.Simple1D && x.tree.blendParameter == i.param);
+            if (tree != null)
+            {
+                if (parent == catTree) continue;
+                parent.children = parent.children.Where(c => c.motion != tree).ToArray(); // was loose under Main
+                AddDirect(catTree, tree);
+                moved++;
+                continue;
+            }
+
+            tree = new BlendTree { name = i.param, blendType = BlendTreeType.Simple1D, blendParameter = i.param, blendParameterY = "Blend", useAutomaticThresholds = false, hideFlags = HideFlags.HideInHierarchy };
+            tree.AddChild(i.off, 0);
+            tree.AddChild(i.on, 1);
+            var kids = tree.children;
+            for (int k = 0; k < kids.Length; k++) kids[k].directBlendParameter = "Blend";
+            tree.children = kids;
+            AssetDatabase.AddObjectToAsset(tree, fx);
+            AddDirect(catTree, tree);
+            added++;
+        }
+
+        foreach (var (_, t) in Descend(main).ToList()) EditorUtility.SetDirty(t);
+        EditorUtility.SetDirty(main);
+        EditorUtility.SetDirty(fx);
+        AssetDatabase.SaveAssets();
+        Debug.Log($"[AutoFXToMenu] Sync: {items.Count} clip pairs, {renames.Count} parameters renamed, {moved} trees moved into categories, {added} trees added.");
+        Scan();
+    }
+
+    // every blend tree below p, with the tree that holds it
+    static IEnumerable<(BlendTree parent, BlendTree tree)> Descend(BlendTree p)
+    {
+        foreach (var c in p.children)
+            if (c.motion is BlendTree t)
+            {
+                yield return (p, t);
+                foreach (var x in Descend(t)) yield return x;
+            }
+    }
+
+    static void AddDirect(BlendTree parent, Motion m)
+    {
+        parent.AddChild(m);
+        var k = parent.children;
+        k[k.Length - 1].directBlendParameter = "Always 1";
+        parent.children = k;
     }
 
     void Scan()
