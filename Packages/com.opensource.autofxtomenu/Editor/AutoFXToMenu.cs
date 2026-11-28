@@ -117,7 +117,7 @@ public class AutoFXToMenu : EditorWindow
     // renamed to Category/Item. Never deletes; safe to re-run.
     void Sync()
     {
-        var items = new List<(string param, Func<(Motion, float)[]> kids)>();
+        var items = new List<(string param, string old, Func<(Motion, float)[]> kids)>(); // old: name from before a layout fix, renamed in place
         foreach (var path in ClipPaths(togglesFolder))
         {
             if (!path.EndsWith("On.anim")) continue;
@@ -126,24 +126,24 @@ public class AutoFXToMenu : EditorWindow
             string name = Path.GetFileNameWithoutExtension(path);
             var on = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
             // Trim: MACS keeps a trailing space from the object name ("Dream Sleeves On")
-            items.Add((CategoryOf(path) + "/" + name.Substring(0, name.Length - 2).Trim(), () => new (Motion, float)[] { (off, 0), (on, 1) }));
+            items.Add((CategoryOf(path) + "/" + name.Substring(0, name.Length - 2).Trim(), null, () => new (Motion, float)[] { (off, 0), (on, 1) }));
         }
 
         var swaps = ClipPaths(swapsFolder)
             .Select(p => (path: p, m: Regex.Match(Path.GetFileNameWithoutExtension(p), @"^(.*?)\s*(\d+)$")))
             .Where(x => x.m.Success)
-            .GroupBy(x => CategoryOf(x.path) + "/" + x.m.Groups[1].Value);
+            .GroupBy(x => Path.GetFileName(AssetDatabase.GetAssetPath(swapsFolder)) + "/" + x.m.Groups[1].Value); // folder per item, so the root folder is the category
         foreach (var g in swaps)
         {
             if (g.Count() < 2) { Debug.LogWarning($"[AutoFXToMenu] {g.Key}: only one numbered clip, skipped."); continue; }
-            items.Add((g.Key, () => g.OrderBy(x => int.Parse(x.m.Groups[2].Value))
+            items.Add((g.Key, CategoryOf(g.First().path) + "/" + g.First().m.Groups[1].Value, () => g.OrderBy(x => int.Parse(x.m.Groups[2].Value))
                 .Select(x => ((Motion)AssetDatabase.LoadAssetAtPath<AnimationClip>(x.path), (float)int.Parse(x.m.Groups[2].Value))).ToArray()));
         }
 
         foreach (var path in ClipPaths(hueFolder))
         {
             string param = CategoryOf(path) + "/" + Path.GetFileNameWithoutExtension(path).Trim();
-            items.Add((param, () => HueEnds(param, AssetDatabase.LoadAssetAtPath<AnimationClip>(path))));
+            items.Add((param, null, () => HueEnds(param, AssetDatabase.LoadAssetAtPath<AnimationClip>(path))));
         }
 
         BlendTree main = null;
@@ -160,6 +160,8 @@ public class AutoFXToMenu : EditorWindow
             var m = items.Where(i => i.param.Substring(i.param.IndexOf('/') + 1) == p.name.Trim()).ToList();
             if (m.Count == 1 && !ps.Any(q => q.name == m[0].param)) { renames[p.name] = m[0].param; p.name = m[0].param; }
         }
+        foreach (var i in items.Where(i => i.old != null && i.old != i.param && !ps.Any(q => q.name == i.param)))
+            foreach (var p in ps.Where(p => p.name == i.old)) { renames[p.name] = i.param; p.name = i.param; }
         fx.parameters = ps;
         foreach (var (_, t) in Descend(main).ToList())
             if (t.blendParameter != null && renames.TryGetValue(t.blendParameter, out var to))
@@ -280,6 +282,8 @@ public class AutoFXToMenu : EditorWindow
             if (idx >= 0) list[idx].valueType = type;
             else list.Add(new VRCExpressionParameters.Parameter { name = e.param, valueType = type, saved = true, networkSynced = true });
         }
+        // "Category/Item" parameters the FX no longer has are leftovers of an earlier run and still cost memory
+        list.RemoveAll(p => p.name.Contains("/") && !fx.parameters.Any(q => q.name == p.name));
         vrcParams.parameters = list.ToArray();
         EditorUtility.SetDirty(vrcParams);
 
@@ -308,7 +312,8 @@ public class AutoFXToMenu : EditorWindow
 
         // One submenu per category, replacing any same-named control on the main menu
         var categories = chosen.GroupBy(e => e.category).ToList();
-        mainMenu.controls.RemoveAll(c => c.type == Control.ControlType.SubMenu && categories.Any(g => g.Key == c.name));
+        // also drops submenus an earlier run generated that are no longer a category
+        mainMenu.controls.RemoveAll(c => c.type == Control.ControlType.SubMenu && (categories.Any(g => g.Key == c.name) || (c.subMenu != null && AssetDatabase.GetAssetPath(c.subMenu).StartsWith(dir + "/"))));
         foreach (var g in categories)
         {
             var controls = g.Select(e => e.kind == Kind.Int ? IntSubMenu(e, dir) : e.kind == Kind.Float ? Radial(e) : Toggle(e.label, e.param, 1, icons.TryGetValue(e.param, out var ic) ? ic : null)).ToList();
@@ -454,7 +459,7 @@ public class AutoFXToMenu : EditorWindow
         subParameters = new[] { new Control.Parameter { name = e.param } }
     };
 
-    static Control IntSubMenu(Entry e, string dir)
+    Control IntSubMenu(Entry e, string dir)
     {
         var buttons = Enumerable.Range(0, e.values).Select(i => Toggle($"{e.label} {i + 1}", e.param, i + 1)).ToList();
         return new Control { name = e.label, type = Control.ControlType.SubMenu, subMenu = BuildPaged(e.category + "_" + e.label, buttons, dir) };
@@ -462,7 +467,7 @@ public class AutoFXToMenu : EditorWindow
 
     // <=8 controls: one menu. Otherwise 7 + a "Page N" link, chained.
     // Child pages are built first: creating an asset can reload unsaved ones, so each menu is filled in last.
-    static VRCExpressionsMenu BuildPaged(string name, List<Control> controls, string dir, int page = 1)
+    VRCExpressionsMenu BuildPaged(string name, List<Control> controls, string dir, int page = 1)
     {
         var shown = controls.Take(controls.Count <= MaxControls ? MaxControls : MaxControls - 1).ToList();
         if (controls.Count > MaxControls)
@@ -476,6 +481,7 @@ public class AutoFXToMenu : EditorWindow
         var menu = AssetDatabase.LoadAssetAtPath<VRCExpressionsMenu>(path);
         if (menu == null) { menu = CreateInstance<VRCExpressionsMenu>(); AssetDatabase.CreateAsset(menu, path); }
         menu.controls = shown;
+        menu.Parameters = vrcParams; // the inspector validates control parameters against this
         EditorUtility.SetDirty(menu);
         AssetDatabase.SaveAssetIfDirty(menu); // on disk before the next CreateAsset can discard it
         return menu;
