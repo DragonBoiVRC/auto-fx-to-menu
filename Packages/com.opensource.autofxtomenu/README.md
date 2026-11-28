@@ -14,6 +14,10 @@ Plain VRChat Avatars SDK. No Modular Avatar or VRCFury needed.
    `<Category>/<Item>On.anim` + `<Item>Off.anim` pairs (what MACS makes) and click **Sync Toggle Clips To FX**.
    It needs a Direct blend tree named `Main` (driven by `Always 1`) on your FX layer. Each item gets a
    `Category/Item` float and a 1D tree under `Main > <Category>`; flat parameters are renamed.
+   **Texture Swaps Folder** (`<Category>/<Item>1.anim`, `<Item>2.anim`, ...) builds a tree with clip N at
+   threshold N, which the scan suggests as an Int. **Hue Shifts Folder** (`<Category>/<Item>.anim`, one clip that
+   sweeps the hue over its length) builds a 0-1 tree from the clip's first and last values; the scan picks Float
+   when the name contains "Hue", otherwise set it to Float yourself. Any of the three folders can be left empty.
    Nothing is deleted, so it is safe to re-run. Back up the FX controller first. It scans afterwards.
    Otherwise, **Scan FX Layer**. Every float named `Category/Item` is listed. Fix the category or type if the scan guessed wrong, or untick what you don't want.
 4. **Generate Menus + Parameters**.

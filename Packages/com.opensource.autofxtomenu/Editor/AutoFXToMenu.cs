@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
@@ -30,6 +31,8 @@ public class AutoFXToMenu : EditorWindow
 
     AnimatorController fx;
     DefaultAsset togglesFolder; // <Category>/<Item>On.anim + <Item>Off.anim, as MACS makes them
+    DefaultAsset swapsFolder;   // <Category>/<Item>1.anim, <Item>2.anim ... (Int: value N = clip N)
+    DefaultAsset hueFolder;     // <Category>/<Item>.anim, one clip sweeping the hue over time (Float 0-1)
     bool makeIcons;
     GameObject avatar; // needed when makeIcons is on
     GameObject iconRoot; // throwaway clone of avatar the icons are shot from
@@ -52,8 +55,10 @@ public class AutoFXToMenu : EditorWindow
             avatar = (GameObject)EditorGUILayout.ObjectField("Avatar (scene object)", avatar, typeof(GameObject), true);
 
         togglesFolder = (DefaultAsset)EditorGUILayout.ObjectField(new GUIContent("Toggles Folder", "Root folder of <Category>/<Item>On.anim + Off.anim pairs."), togglesFolder, typeof(DefaultAsset), false);
-        using (new EditorGUI.DisabledScope(fx == null || togglesFolder == null))
-            if (GUILayout.Button("Sync Toggle Clips To FX (then scan)")) Sync();
+        swapsFolder = (DefaultAsset)EditorGUILayout.ObjectField(new GUIContent("Texture Swaps Folder", "Root folder of <Category>/<Item>1.anim, <Item>2.anim ... clips."), swapsFolder, typeof(DefaultAsset), false);
+        hueFolder = (DefaultAsset)EditorGUILayout.ObjectField(new GUIContent("Hue Shifts Folder", "Root folder of <Category>/<Item>.anim, one clip per item that sweeps the hue over its length."), hueFolder, typeof(DefaultAsset), false);
+        using (new EditorGUI.DisabledScope(fx == null || (togglesFolder == null && swapsFolder == null && hueFolder == null)))
+            if (GUILayout.Button("Sync Clips To FX (then scan)")) Sync();
 
         using (new EditorGUI.DisabledScope(fx == null))
             if (GUILayout.Button("Scan FX Layer")) Scan();
@@ -85,22 +90,60 @@ public class AutoFXToMenu : EditorWindow
             if (GUILayout.Button("Generate Menus + Parameters")) Generate();
     }
 
-    // Makes the "Main" Direct blend tree match the clip folders: every On/Off pair gets a
-    // "Category/Item" float parameter and a 1D tree (Off 0, On 1) under Main > <Category>. Flat parameters
-    // from before are renamed to Category/Item. Never deletes; safe to re-run.
+    static IEnumerable<string> ClipPaths(DefaultAsset folder) => folder == null ? Enumerable.Empty<string>()
+        : AssetDatabase.FindAssets("t:AnimationClip", new[] { AssetDatabase.GetAssetPath(folder) }).Select(AssetDatabase.GUIDToAssetPath);
+
+    static string CategoryOf(string path) => Path.GetFileName(Path.GetDirectoryName(path));
+
+    // Min/Max clips holding the sweep clip's first and last values, so a plain 0-1 tree can drive it
+    // (Motion Time is per state, not per blend tree child).
+    // shortcut: linear between the endpoints, a sweep that isn't linear loses its shape; upgrade by sampling more thresholds.
+    (Motion, float)[] HueEnds(string param, AnimationClip sweep)
+    {
+        var ends = new[] { new AnimationClip { name = param + "_Min" }, new AnimationClip { name = param + "_Max" } };
+        foreach (var b in AnimationUtility.GetCurveBindings(sweep))
+        {
+            var curve = AnimationUtility.GetEditorCurve(sweep, b);
+            AnimationUtility.SetEditorCurve(ends[0], b, new AnimationCurve(new Keyframe(0, curve.Evaluate(0))));
+            AnimationUtility.SetEditorCurve(ends[1], b, new AnimationCurve(new Keyframe(0, curve.Evaluate(sweep.length))));
+        }
+        foreach (var c in ends) AssetDatabase.AddObjectToAsset(c, fx);
+        return new (Motion, float)[] { (ends[0], 0), (ends[1], 1) };
+    }
+
+    // Makes the "Main" Direct blend tree match the clip folders under Main > <Category>:
+    // toggles (On/Off pairs) get a 1D tree Off 0 / On 1, texture swaps (<Item>N clips) a tree with clip N at N,
+    // hue shifts a 0-1 tree. Each item gets a "Category/Item" float. Flat parameters from before are
+    // renamed to Category/Item. Never deletes; safe to re-run.
     void Sync()
     {
-        string root = AssetDatabase.GetAssetPath(togglesFolder);
-        var items = new List<(string param, AnimationClip on, AnimationClip off)>();
-        foreach (var guid in AssetDatabase.FindAssets("t:AnimationClip", new[] { root }))
+        var items = new List<(string param, Func<(Motion, float)[]> kids)>();
+        foreach (var path in ClipPaths(togglesFolder))
         {
-            string path = AssetDatabase.GUIDToAssetPath(guid);
             if (!path.EndsWith("On.anim")) continue;
             var off = AssetDatabase.LoadAssetAtPath<AnimationClip>(path.Substring(0, path.Length - "On.anim".Length) + "Off.anim");
             if (off == null) { Debug.LogWarning($"[AutoFXToMenu] {path}: no matching Off clip, skipped."); continue; }
             string name = Path.GetFileNameWithoutExtension(path);
+            var on = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
             // Trim: MACS keeps a trailing space from the object name ("Dream Sleeves On")
-            items.Add((Path.GetFileName(Path.GetDirectoryName(path)) + "/" + name.Substring(0, name.Length - 2).Trim(), AssetDatabase.LoadAssetAtPath<AnimationClip>(path), off));
+            items.Add((CategoryOf(path) + "/" + name.Substring(0, name.Length - 2).Trim(), () => new (Motion, float)[] { (off, 0), (on, 1) }));
+        }
+
+        var swaps = ClipPaths(swapsFolder)
+            .Select(p => (path: p, m: Regex.Match(Path.GetFileNameWithoutExtension(p), @"^(.*?)\s*(\d+)$")))
+            .Where(x => x.m.Success)
+            .GroupBy(x => CategoryOf(x.path) + "/" + x.m.Groups[1].Value);
+        foreach (var g in swaps)
+        {
+            if (g.Count() < 2) { Debug.LogWarning($"[AutoFXToMenu] {g.Key}: only one numbered clip, skipped."); continue; }
+            items.Add((g.Key, () => g.OrderBy(x => int.Parse(x.m.Groups[2].Value))
+                .Select(x => ((Motion)AssetDatabase.LoadAssetAtPath<AnimationClip>(x.path), (float)int.Parse(x.m.Groups[2].Value))).ToArray()));
+        }
+
+        foreach (var path in ClipPaths(hueFolder))
+        {
+            string param = CategoryOf(path) + "/" + Path.GetFileNameWithoutExtension(path).Trim();
+            items.Add((param, () => HueEnds(param, AssetDatabase.LoadAssetAtPath<AnimationClip>(path))));
         }
 
         BlendTree main = null;
@@ -156,8 +199,7 @@ public class AutoFXToMenu : EditorWindow
             }
 
             tree = new BlendTree { name = i.param, blendType = BlendTreeType.Simple1D, blendParameter = i.param, blendParameterY = "Blend", useAutomaticThresholds = false, hideFlags = HideFlags.HideInHierarchy };
-            tree.AddChild(i.off, 0);
-            tree.AddChild(i.on, 1);
+            foreach (var (motion, threshold) in i.kids()) tree.AddChild(motion, threshold);
             var kids = tree.children;
             for (int k = 0; k < kids.Length; k++) kids[k].directBlendParameter = "Blend";
             tree.children = kids;
@@ -170,7 +212,7 @@ public class AutoFXToMenu : EditorWindow
         EditorUtility.SetDirty(main);
         EditorUtility.SetDirty(fx);
         AssetDatabase.SaveAssets();
-        Debug.Log($"[AutoFXToMenu] Sync: {items.Count} clip pairs, {renames.Count} parameters renamed, {moved} trees moved into categories, {added} trees added.");
+        Debug.Log($"[AutoFXToMenu] Sync: {items.Count} items, {renames.Count} parameters renamed, {moved} trees moved into categories, {added} trees added.");
         Scan();
     }
 
@@ -204,8 +246,8 @@ public class AutoFXToMenu : EditorWindow
             {
                 int i = p.name.IndexOf('/');
                 treeCounts.TryGetValue(p.name, out int n);
-                // Int values run 1..N, so max threshold = N. >2 states in a 1D tree means a swap, not an on/off toggle
-                return new Entry { param = p.name, category = p.name.Substring(0, i), label = p.name.Substring(i + 1), kind = p.name.IndexOf("Hue", StringComparison.OrdinalIgnoreCase) >= 0 ? Kind.Float : n > 2 ? Kind.Int : Kind.Bool, values = Mathf.Max(n, 2) };
+                // Int values run 1..N, so max threshold = N. A toggle tops out at 1; 2+ means a swap, not an on/off toggle
+                return new Entry { param = p.name, category = p.name.Substring(0, i), label = p.name.Substring(i + 1), kind = p.name.IndexOf("Hue", StringComparison.OrdinalIgnoreCase) >= 0 ? Kind.Float : n >= 2 ? Kind.Int : Kind.Bool, values = Mathf.Max(n, 2) };
             }).ToList();
     }
 
