@@ -41,11 +41,42 @@ public class AutoFXToMenu : EditorWindow
     List<Entry> entries = new List<Entry>();
     Vector2 scroll;
 
+    bool showHelp = true;
+    int[] clipCounts = new int[3]; // toggles, swaps, hue; -1 = no folder set
+    void OnProjectChange() => RefreshCounts();
+    void OnEnable() => RefreshCounts();
+    void RefreshCounts()
+    {
+        clipCounts = new[] { togglesFolder, swapsFolder, hueFolder }.Select(f => f == null ? -1 : ClipPaths(f).Count()).ToArray();
+        Repaint();
+    }
+
+    const string Expects =
+        "1. Put your FX controller in 'FX Controller', and your Main Menu / Parameters assets lower down.\n" +
+        "2. The FX controller needs a top-level state holding a Direct blend tree named 'Main'.\n" +
+        "3. Organise animation clips in folders, one subfolder per menu category:\n" +
+        "     Toggles:  <Folder>/<Category>/<Item>On.anim  +  <Item>Off.anim\n" +
+        "     Swaps:    <Folder>/<Category>/<Item>1.anim, <Item>2.anim ...  (2 or more, numbered)\n" +
+        "     Hue:      <Folder>/<Category>/<Item>.anim  (one clip sweeping the hue)\n" +
+        "   Names are case-sensitive. Clips must be standalone .anim files.\n" +
+        "4. Fill in the folders you use (leave the others empty), press 'Sync Clips To FX', review the list, then 'Generate'.\n" +
+        "Anything skipped is explained as a yellow warning in the Console.";
+
+    void FolderStatus(int i, string what)
+    {
+        if (clipCounts.Length != 3 || clipCounts[i] < 0) return;
+        if (clipCounts[i] == 0) EditorGUILayout.HelpBox($"No clips found in this folder. {what}", MessageType.Warning);
+        else EditorGUILayout.LabelField($"   {clipCounts[i]} clips found", EditorStyles.miniLabel);
+    }
+
     [MenuItem("Tools/Auto FX To Menu")]
     static void Open() => GetWindow<AutoFXToMenu>("Auto FX To Menu");
 
     void OnGUI()
     {
+        showHelp = EditorGUILayout.Foldout(showHelp, "What this tool expects", true);
+        if (showHelp) EditorGUILayout.HelpBox(Expects, MessageType.Info);
+
         fx = (AnimatorController)EditorGUILayout.ObjectField("FX Controller", fx, typeof(AnimatorController), false);
         mainMenu = (VRCExpressionsMenu)EditorGUILayout.ObjectField("Main Menu", mainMenu, typeof(VRCExpressionsMenu), false);
         vrcParams = (VRCExpressionParameters)EditorGUILayout.ObjectField("Parameters", vrcParams, typeof(VRCExpressionParameters), false);
@@ -57,6 +88,11 @@ public class AutoFXToMenu : EditorWindow
         togglesFolder = (DefaultAsset)EditorGUILayout.ObjectField(new GUIContent("Toggles Folder", "Root folder of <Category>/<Item>On.anim + Off.anim pairs."), togglesFolder, typeof(DefaultAsset), false);
         swapsFolder = (DefaultAsset)EditorGUILayout.ObjectField(new GUIContent("Texture Swaps Folder", "Root folder of <Category>/<Item>1.anim, <Item>2.anim ... clips."), swapsFolder, typeof(DefaultAsset), false);
         hueFolder = (DefaultAsset)EditorGUILayout.ObjectField(new GUIContent("Hue Shifts Folder", "Root folder of <Category>/<Item>.anim, one clip per item that sweeps the hue over its length."), hueFolder, typeof(DefaultAsset), false);
+        if (GUI.changed) RefreshCounts();
+        FolderStatus(0, "Expected <Category>/<Item>On.anim and <Item>Off.anim.");
+        FolderStatus(1, "Expected <Category>/<Item>1.anim, <Item>2.anim ...");
+        FolderStatus(2, "Expected <Category>/<Item>.anim.");
+        if (fx == null) EditorGUILayout.HelpBox("Assign the FX Controller to begin.", MessageType.None);
         using (new EditorGUI.DisabledScope(fx == null || (togglesFolder == null && swapsFolder == null && hueFolder == null)))
             if (GUILayout.Button("Sync Clips To FX (then scan)")) Sync();
 
