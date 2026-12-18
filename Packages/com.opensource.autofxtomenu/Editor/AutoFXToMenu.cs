@@ -58,7 +58,7 @@ public class AutoFXToMenu : EditorWindow
         "     Toggles:  <Folder>/<Category>/<Item>On.anim  +  <Item>Off.anim\n" +
         "     Swaps:    <Folder>/<Category>/<Item>1.anim, <Item>2.anim ...  (2 or more, numbered)\n" +
         "     Hue:      <Folder>/<Category>/<Item>.anim  (one clip sweeping the hue)\n" +
-        "   Names are case-sensitive. Clips must be standalone .anim files.\n" +
+        "   Clips must be standalone .anim files.\n" +
         "4. Fill in the folders you use (leave the others empty), press 'Sync Clips To FX', review the list, then 'Generate'.\n" +
         "Anything skipped is explained as a yellow warning in the Console.";
 
@@ -156,12 +156,14 @@ public class AutoFXToMenu : EditorWindow
         var items = new List<(string param, string old, Func<(Motion, float)[]> kids)>(); // old: name from before a layout fix, renamed in place
         foreach (var path in ClipPaths(togglesFolder))
         {
-            if (!path.EndsWith("On.anim"))
+            if (!path.EndsWith("On.anim", StringComparison.OrdinalIgnoreCase))
             {
-                if (!path.EndsWith("Off.anim")) Debug.LogWarning($"[AutoFXToMenu] Toggles: {path} skipped, name must end in On.anim or Off.anim (case-sensitive).");
+                if (!path.EndsWith("Off.anim", StringComparison.OrdinalIgnoreCase)) Debug.LogWarning($"[AutoFXToMenu] Toggles: {path} skipped, name must end in On.anim or Off.anim.");
                 continue;
             }
-            var off = AssetDatabase.LoadAssetAtPath<AnimationClip>(path.Substring(0, path.Length - "On.anim".Length) + "Off.anim");
+            string offWanted = path.Substring(0, path.Length - "On.anim".Length) + "Off.anim";
+            var offPath = ClipPaths(togglesFolder).FirstOrDefault(q => string.Equals(q, offWanted, StringComparison.OrdinalIgnoreCase));
+            var off = offPath == null ? null : AssetDatabase.LoadAssetAtPath<AnimationClip>(offPath);
             if (off == null) { Debug.LogWarning($"[AutoFXToMenu] {path}: no matching Off clip, skipped."); continue; }
             string name = Path.GetFileNameWithoutExtension(path);
             var on = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
