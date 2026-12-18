@@ -120,7 +120,11 @@ public class AutoFXToMenu : EditorWindow
         var items = new List<(string param, string old, Func<(Motion, float)[]> kids)>(); // old: name from before a layout fix, renamed in place
         foreach (var path in ClipPaths(togglesFolder))
         {
-            if (!path.EndsWith("On.anim")) continue;
+            if (!path.EndsWith("On.anim"))
+            {
+                if (!path.EndsWith("Off.anim")) Debug.LogWarning($"[AutoFXToMenu] Toggles: {path} skipped, name must end in On.anim or Off.anim (case-sensitive).");
+                continue;
+            }
             var off = AssetDatabase.LoadAssetAtPath<AnimationClip>(path.Substring(0, path.Length - "On.anim".Length) + "Off.anim");
             if (off == null) { Debug.LogWarning($"[AutoFXToMenu] {path}: no matching Off clip, skipped."); continue; }
             string name = Path.GetFileNameWithoutExtension(path);
@@ -129,8 +133,11 @@ public class AutoFXToMenu : EditorWindow
             items.Add((CategoryOf(path) + "/" + name.Substring(0, name.Length - 2).Trim(), null, () => new (Motion, float)[] { (off, 0), (on, 1) }));
         }
 
-        var swaps = ClipPaths(swapsFolder)
-            .Select(p => (path: p, m: Regex.Match(Path.GetFileNameWithoutExtension(p), @"^(.*?)\s*(\d+)$")))
+        var swapClips = ClipPaths(swapsFolder)
+            .Select(p => (path: p, m: Regex.Match(Path.GetFileNameWithoutExtension(p), @"^(.*?)\s*(\d+)$"))).ToList();
+        foreach (var x in swapClips.Where(x => !x.m.Success))
+            Debug.LogWarning($"[AutoFXToMenu] Texture Swaps: {x.path} skipped, name must end in a number (e.g. Hair1.anim).");
+        var swaps = swapClips
             .Where(x => x.m.Success)
             .GroupBy(x => Path.GetFileName(AssetDatabase.GetAssetPath(swapsFolder)) + "/" + x.m.Groups[1].Value); // folder per item, so the root folder is the category
         foreach (var g in swaps)
@@ -144,6 +151,14 @@ public class AutoFXToMenu : EditorWindow
         {
             string param = CategoryOf(path) + "/" + Path.GetFileNameWithoutExtension(path).Trim();
             items.Add((param, null, () => HueEnds(param, AssetDatabase.LoadAssetAtPath<AnimationClip>(path))));
+        }
+
+        if (items.Count == 0)
+        {
+            string Count(string label, DefaultAsset f) => $"{label}: {(f == null ? "no folder set" : ClipPaths(f).Count() + " clips in " + AssetDatabase.GetAssetPath(f))}";
+            Debug.LogWarning($"[AutoFXToMenu] No usable clips found. {Count("Toggles", togglesFolder)}; {Count("Swaps", swapsFolder)}; {Count("Hue", hueFolder)}. " +
+                "Expected <Folder>/<Category>/<Item>On.anim + <Item>Off.anim (toggles), <Item>1.anim, <Item>2.anim (swaps), <Item>.anim (hue). See skipped-file warnings above.");
+            return;
         }
 
         BlendTree main = null;
