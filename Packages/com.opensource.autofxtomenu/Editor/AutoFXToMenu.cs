@@ -72,6 +72,21 @@ public class AutoFXToMenu : EditorWindow
     [MenuItem("Tools/Auto FX To Menu")]
     static void Open() => GetWindow<AutoFXToMenu>("Auto FX To Menu");
 
+    // Entry points for other tools (no window, no review step: everything found is included).
+    public static void SyncFolders(AnimatorController fx, string togglesFolder)
+    {
+        var w = CreateInstance<AutoFXToMenu>();
+        try { w.fx = fx; w.togglesFolder = AssetDatabase.LoadAssetAtPath<DefaultAsset>(togglesFolder); w.Sync(); }
+        finally { DestroyImmediate(w); }
+    }
+
+    public static void GenerateMenus(AnimatorController fx, VRCExpressionsMenu menu, VRCExpressionParameters parameters)
+    {
+        var w = CreateInstance<AutoFXToMenu>();
+        try { w.fx = fx; w.mainMenu = menu; w.vrcParams = parameters; w.Scan(); w.Generate(); }
+        finally { DestroyImmediate(w); }
+    }
+
     void OnGUI()
     {
         showHelp = EditorGUILayout.Foldout(showHelp, "What this tool expects", true);
@@ -364,12 +379,15 @@ public class AutoFXToMenu : EditorWindow
         }
 
         // One submenu per category, replacing any same-named control on the main menu
-        var categories = chosen.GroupBy(e => e.category).ToList();
+        // A Hue Shift whose name matches a Texture Swap ("Shoes Hue Shift" / "Shoes Texture Swap") goes into that swap's submenu
+        Entry HueFor(Entry e) => e.kind != Kind.Int ? null : chosen.FirstOrDefault(h => h.kind == Kind.Float && string.Equals(Stem(h.label), Stem(e.label), StringComparison.OrdinalIgnoreCase));
+        var paired = new HashSet<Entry>(chosen.Select(HueFor).Where(h => h != null));
+        var categories = chosen.Where(e => !paired.Contains(e)).GroupBy(e => e.category).ToList();
         // also drops submenus an earlier run generated that are no longer a category
         mainMenu.controls.RemoveAll(c => c.type == Control.ControlType.SubMenu && (categories.Any(g => g.Key == c.name) || (c.subMenu != null && AssetDatabase.GetAssetPath(c.subMenu).StartsWith(dir + "/"))));
         foreach (var g in categories)
         {
-            var controls = g.Select(e => e.kind == Kind.Int ? IntSubMenu(e, dir) : e.kind == Kind.Float ? Radial(e) : Toggle(e.label, e.param, 1, icons.TryGetValue(e.param, out var ic) ? ic : null)).ToList();
+            var controls = g.Select(e => e.kind == Kind.Int ? IntSubMenu(e, dir, HueFor(e)) : e.kind == Kind.Float ? Radial(e) : Toggle(e.label, e.param, 1, icons.TryGetValue(e.param, out var ic) ? ic : null)).ToList();
             mainMenu.controls.Add(new Control { name = g.Key, type = Control.ControlType.SubMenu, subMenu = BuildPaged(g.Key, controls, dir) });
         }
         EditorUtility.SetDirty(mainMenu);
@@ -506,15 +524,18 @@ public class AutoFXToMenu : EditorWindow
     };
 
     // Float (e.g. Hue Shift): radial puppet driving the parameter 0-1
-    static Control Radial(Entry e) => new Control
+    static Control Radial(Entry e, string name = null) => new Control
     {
-        name = e.label, type = Control.ControlType.RadialPuppet,
+        name = name ?? e.label, type = Control.ControlType.RadialPuppet,
         subParameters = new[] { new Control.Parameter { name = e.param } }
     };
 
-    Control IntSubMenu(Entry e, string dir)
+    static string Stem(string label) => Regex.Replace(label, @"\s*(Texture\s*Swaps?|Hue\s*Shifts?)$", "", RegexOptions.IgnoreCase).Trim();
+
+    Control IntSubMenu(Entry e, string dir, Entry hue = null)
     {
         var buttons = Enumerable.Range(0, e.values).Select(i => Toggle($"{e.label} {i + 1}", e.param, i + 1)).ToList();
+        if (hue != null) buttons.Add(Radial(hue, "Hue Shift"));
         return new Control { name = e.label, type = Control.ControlType.SubMenu, subMenu = BuildPaged(e.category + "_" + e.label, buttons, dir) };
     }
 
